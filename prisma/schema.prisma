@@ -1,0 +1,317 @@
+// LifeCare Hospital — Prisma schema
+// PostgreSQL 18 (project-local instance on :5433). See api/.env DATABASE_URL.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+enum Role {
+  PATIENT
+  DOCTOR
+  ADMIN
+}
+
+enum AppointmentStatus {
+  PENDING
+  CONFIRMED
+  CANCELLED
+  COMPLETED
+  RESCHEDULE_REQUESTED
+}
+
+enum PatientType {
+  NEW
+  RETURNING
+}
+
+enum ResultStatus {
+  NORMAL
+  ATTENTION
+}
+
+enum RecordStatus {
+  REVIEWED
+  PENDING
+}
+
+enum ContactReason {
+  GENERAL_ENQUIRY
+  APPOINTMENT
+  BILLING
+  FEEDBACK
+}
+
+enum AmbulanceStatus {
+  REQUESTED
+  DISPATCHED
+  ARRIVED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  PENDING
+  CONFIRMED
+  FAILED
+  REFUNDED
+}
+
+enum RefillStatus {
+  NONE
+  REQUESTED
+  APPROVED
+  DECLINED
+}
+
+// ---------------------------------------------------------------------------
+// Auth / identity
+// ---------------------------------------------------------------------------
+
+model User {
+  id            String         @id @default(cuid())
+  email         String         @unique
+  passwordHash  String
+  name          String
+  role          Role           @default(PATIENT)
+  patient       Patient?
+  doctor        Doctor?
+  refreshTokens RefreshToken[]
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+}
+
+model RefreshToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String // argon2 hash of the raw refresh token (rotation + revoke)
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+model Patient {
+  id             String          @id @default(cuid())
+  userId         String          @unique
+  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  patientId      String          @unique // public-facing id, e.g. "LC-523456"
+  phone          String?
+  dateOfBirth    DateTime?
+  appointments   Appointment[]
+  prescriptions  Prescription[]
+  testResults    TestResult[]
+  medicalRecords MedicalRecord[]
+  payments       Payment[]
+  createdAt      DateTime        @default(now())
+}
+
+// ---------------------------------------------------------------------------
+// Public catalog content
+// ---------------------------------------------------------------------------
+
+model Department {
+  id           String        @id @default(cuid())
+  slug         String        @unique
+  name         String
+  icon         String // Lucide icon NAME, e.g. "Heart" (not a component)
+  tagline      String
+  description  String
+  highlights   String[]
+  procedures   String[]
+  image        String
+  accent       String // tailwind gradient classes
+  order        Int           @default(0)
+  doctors      Doctor[]
+  appointments Appointment[]
+  createdAt    DateTime      @default(now())
+}
+
+model Doctor {
+  id             String          @id // slug-style id, e.g. "dr-amara-okafor"
+  userId         String?         @unique // optional login link; catalog doctors have none
+  user           User?           @relation(fields: [userId], references: [id])
+  name           String
+  specialty      String
+  departmentId   String
+  department     Department      @relation(fields: [departmentId], references: [id])
+  experience     Int
+  rating         Float
+  image          String
+  bio            String
+  languages      String[]
+  availability   String[] // weekday abbreviations, e.g. ["Mon","Tue"]
+  credentials    String
+  appointments   Appointment[]
+  prescriptions  Prescription[]
+  testResults    TestResult[]
+  medicalRecords MedicalRecord[]
+  createdAt      DateTime        @default(now())
+
+  @@index([departmentId])
+}
+
+model BlogPost {
+  id        String   @id @default(cuid())
+  slug      String   @unique
+  title     String
+  excerpt   String
+  category  String
+  author    String
+  date      DateTime
+  readTime  Int
+  image     String
+  content   String[] // paragraphs
+  createdAt DateTime @default(now())
+
+  @@index([category])
+}
+
+model Testimonial {
+  id        String  @id @default(cuid())
+  name      String
+  role      String
+  quote     String
+  rating    Int
+  image     String
+  order     Int     @default(0)
+  published Boolean @default(true)
+}
+
+// ---------------------------------------------------------------------------
+// Appointments (anonymous booking OR logged-in patient)
+// ---------------------------------------------------------------------------
+
+model Appointment {
+  id           String            @id @default(cuid())
+  reference    String            @unique // "LC-123456"
+  patientId    String? // null for anonymous bookings
+  patient      Patient?          @relation(fields: [patientId], references: [id])
+  doctorId     String
+  doctor       Doctor            @relation(fields: [doctorId], references: [id])
+  departmentId String
+  department   Department        @relation(fields: [departmentId], references: [id])
+  date         DateTime          @db.Date
+  timeSlot     String // "10:30 AM"
+  type         String            @default("Consultation")
+  status       AppointmentStatus @default(PENDING)
+  patientType  PatientType       @default(NEW)
+  // contact snapshot (captured even when logged in)
+  name         String
+  email        String
+  phone        String
+  reason       String?
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+
+  @@index([patientId])
+  @@index([doctorId])
+  @@index([date])
+}
+
+// ---------------------------------------------------------------------------
+// Portal clinical data
+// ---------------------------------------------------------------------------
+
+model Prescription {
+  id           String       @id @default(cuid())
+  patientId    String
+  patient      Patient      @relation(fields: [patientId], references: [id])
+  doctorId     String?
+  doctor       Doctor?      @relation(fields: [doctorId], references: [id])
+  prescribedBy String // snapshot display name
+  medication   String
+  dosage       String
+  date         DateTime     @db.Date
+  refills      Int          @default(0)
+  active       Boolean      @default(true)
+  refillStatus RefillStatus @default(NONE)
+
+  @@index([patientId])
+}
+
+model TestResult {
+  id        String       @id @default(cuid())
+  patientId String
+  patient   Patient      @relation(fields: [patientId], references: [id])
+  doctorId  String?
+  doctor    Doctor?      @relation(fields: [doctorId], references: [id])
+  test      String
+  date      DateTime     @db.Date
+  status    ResultStatus
+  value     String
+  fileUrl   String?
+
+  @@index([patientId])
+}
+
+model MedicalRecord {
+  id             String       @id @default(cuid())
+  patientId      String
+  patient        Patient      @relation(fields: [patientId], references: [id])
+  doctorId       String?
+  doctor         Doctor?      @relation(fields: [doctorId], references: [id])
+  title          String
+  doctorName     String // snapshot
+  departmentName String // snapshot
+  date           DateTime     @db.Date
+  status         RecordStatus @default(REVIEWED)
+  summary        String
+
+  @@index([patientId])
+}
+
+// ---------------------------------------------------------------------------
+// Public form submissions
+// ---------------------------------------------------------------------------
+
+model ContactMessage {
+  id        String        @id @default(cuid())
+  name      String
+  email     String
+  reason    ContactReason @default(GENERAL_ENQUIRY)
+  message   String
+  handled   Boolean       @default(false)
+  createdAt DateTime      @default(now())
+}
+
+model NewsletterSubscriber {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  createdAt DateTime @default(now())
+}
+
+model AmbulanceRequest {
+  id          String          @id @default(cuid())
+  name        String
+  phone       String
+  address     String
+  description String?
+  status      AmbulanceStatus @default(DISPATCHED)
+  unit        String?
+  etaMinutes  Int?
+  createdAt   DateTime        @default(now())
+}
+
+model Payment {
+  id             String        @id @default(cuid())
+  transactionId  String        @unique // "LC-XXXXXX-NNNN"
+  patientId      String?
+  patient        Patient?      @relation(fields: [patientId], references: [id])
+  cardholderName String
+  cardLast4      String // NEVER store full PAN or CVC
+  amountCents    Int
+  currency       String        @default("USD")
+  status         PaymentStatus @default(CONFIRMED)
+  lineItems      Json // [{ label, amountCents }]
+  createdAt      DateTime      @default(now())
+}
